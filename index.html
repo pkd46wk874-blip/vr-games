@@ -1,4 +1,4 @@
-<!doctype html>
+
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -686,36 +686,4 @@ function armsUpdate(dt) {
 }
 
 loadZone('course');
-renderer.xr.setFoveation(1);
-
-const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 1 / 45);
-  if (renderer.xr.isPresenting) {
-    renderer.xr.updateCamera(camera);
-    input();
-    step(dt);
-    updatePortals(dt);
-    armsUpdate(dt);
-  }
-  renderer.render(scene, camera);
-});
-renderer.xr.addEventListener('sessionend', () => {
-  release();
-  restoreArms();
-  loadZone('course');
-  velocity.set(0, 0, 0);
-  rig.position.set(0, 0, 0);
-  rig.quaternion.identity();
-  camera.position.set(0, 1.6, 0);
-  camera.quaternion.identity();
-});
-addEventListener('resize', () => {
-  if (renderer.xr.isPresenting) return;
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
-</script>
-</body>
-</html>
+renderer.xr.setFoveation
