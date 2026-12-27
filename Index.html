@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arm Swing Course</title>
+<style>
+  body{margin:0;overflow:hidden;font:16px/1.5 system-ui,sans-serif;background:#16324f}
+  p{position:fixed;top:16px;left:16px;right:16px;color:#fff;max-width:60ch;margin:0}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<p>Open in Meta Quest Browser and press Enter VR. Push the floor or walls with your hands to move. Right stick turns. Squeeze one grip and yank the other hand away from that shoulder to pull the arm off. A or X restarts.</p>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// Tuning
+const GRAVITY = 9.8, BODY_R = 0.22, HAND_R = 0.07;
+const ARM_SCALE = 1.3;    // virtual arm reach
+const FLING = 1.15;       // launch multiplier on release
+const MAX_SPEED = 7;      // m/s
+const RELEASE = 0.02;     // pull this far off a surface to let go
+const BREAK = 0.6;        // hand stretched this far breaks contact
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#8fc7e8');
+scene.fog = new THREE.Fog('#8fc7e8', 20, 60);
+scene.add(new THREE.HemisphereLight('#ffffff', '#46604a', 2.2));
+const sun = new THREE.DirectionalLight('#fff2d6', 1.4);
+sun.position.set(4, 10, 3);
+scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 100);
+camera.position.y = 1.6;
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+// ---------- Zones (only the current one exists) ----------
+const colliders = [];
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const kinds = { // shared geometry and materials, one draw call per kind
+  solid: [unitBox, new THREE.MeshLambertMaterial()],
+  glow: [unitBox, new THREE.MeshBasicMaterial()],
+  cone: [new THREE.ConeGeometry(0.5, 1, 7), new THREE.MeshLambertMaterial()],
+  tank: [new THREE.CylinderGeometry(0.5, 0.5, 1, 10), new THREE.MeshBasicMaterial()]
+};
+let lists, zone = null, zoneName, cooldown = 0;
+
+function deco(kind, x, y, z, w, h, d, color) { lists[kind].push([x, y, z, w, h, d, color]); }
+function box(x, y, z, w, h, d, color, kind = 'solid') {
+  deco(kind, x, y, z, w, h, d, color);
+  colliders.push(new THREE.Box3().setFromCenterAndSize(
+    new THREE.Vector3(x, y, z), new THREE.Vector3(w, h, d)));
+}
+const portalColors = { course: '#ffd23f', forest: '#4dff88', cave: '#b36bff', lab: '#39e6ff' };
+const planeGeo = new THREE.PlaneGeometry(1.4, 2.2);
+const portalMats = Object.fromEntries(Object.entries(portalColors).map(([k, color]) =>
+  [k, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.4,
+    side: THREE.DoubleSide, depthWrite: false })]));
+
+// travel: yaw of the direction you walk through (0 = -Z, PI = +Z)
+function portal(x, z, travel, to, at) {
+  const c = portalColors[to];
+  for (const side of [-0.85, 0.85]) box(x + side, 1.2, z, 0.3, 2.4, 0.3, c, 'glow');
+  box(x, 2.5, z, 2, 0.2, 0.3, c, 'glow');
+  lists.portals.push({ x, z, travel, to, at });
+}
+// Repeatable pseudo-random scatter
+let seed = 1;
+const rand = (a, b) => a + (b - a) * ((seed = seed * 16807 % 2147483647) / 2147483647);
+
+const ZONES = {
+  course: {
+    sky: '#8fc7e8', far: 60, light: 2.2,
+    start: { x: 0, z: 0, yaw: 0 },
+    build() {
+      box(0, -0.5, -2, 12, 1, 12, '#6a9a5b');
+      box(0, 0.15, -5, 3, 0.3, 0.8, '#d9a441');
+      box(0, 0.3, -6, 3, 0.6, 0.8, '#d9a441');
+      box(0, 0.45, -7.25, 3, 0.9, 1.5, '#d9a441');
+      box(0, 0.45, -10, 2, 0.9, 1.5, '#4f7cac');
+      box(1, 0.45, -13, 1.6, 0.9, 1.5, '#4f7cac');
+      box(0, 0.45, -16.5, 4, 0.9, 2.5, '#4f7cac');
+      box(0, 2.1, -18.25, 4, 4.2, 1, '#8c5e7e');
+      for (let i = 0; i < 6; i++)
+        box(i % 2 ? 0.45 : -0.45, 1.3 + i * 0.5, -17.65, 0.6, 0.12, 0.2, '#f2e3c6');
+      box(0, 4.05, -20.5, 4, 0.3, 3.5, '#6a9a5b');
+      for (const x of [-6.25, 6.25]) box(x, 1.5, -2, 0.5, 3, 12, '#c96b50');
+      deco('glow', 0, -1.55, -20, 40, 0.1, 40, '#e8552d'); // lava
+      portal(0, 2.5, Math.PI, 'forest', 'start');
+    }
+  },
+  forest: {
+    sky: '#07101c', far: 24, light: 1.1,
+    start: { x: 0, z: 5.5, yaw: 0 }, end: { x: 0, z: -7.5, yaw: Math.PI },
+    build() {
+      box(0, -0.5, -1, 20, 1, 20, '#24391f');
+      for (let i = 0; i < 26; i++) { // ring of climbable trees
+        const a = i / 26 * Math.PI * 2 + 0.12;
+        const x = Math.sin(a) * rand(6, 9), z = -1 + Math.cos(a) * rand(6, 9);
+        if (Math.abs(x) < 1.8) continue; // keep portals clear
+        const h = rand(3, 5);
+        box(x, h / 2, z, 0.45, h, 0.45, '#4a3426');
+        deco('cone', x, h, z, 2.2, 2.6, 2.2, '#173d2a');
+        box(x * 0.93, rand(1.2, 2.4), z, 0.8, 0.15, 0.3, '#5c4330'); // branch
+      }
+      box(-2, 0.25, -1, 3, 0.5, 0.5, '#4a3426');
+      box(2.5, 0.4, -3.5, 1.4, 0.8, 1.4, '#55606a');
+      for (let i = 0; i < 40; i++)
+        deco('glow', rand(-6, 6), rand(0.4, 3), rand(-8, 5), 0.03, 0.03, 0.03, '#d8ff7a');
+      portal(0, 7, Math.PI, 'course', 'start');
+      portal(0, -9, 0, 'cave', 'start');
+    }
+  },
+  cave: {
+    sky: '#100b14', far: 18, light: 1.3,
+    start: { x: 0, z: 2, yaw: 0 }, end: { x: 0, z: -20.5, yaw: Math.PI },
+    build() {
+      box(0, -0.5, -2.5, 5, 1, 13, '#4a3d46');
+      box(0, -0.5, -18, 5, 1, 10, '#4a3d46'); // chasm from z -9 to -13
+      box(0, 3.45, -9.5, 5, 0.5, 27, '#2e2630');
+      for (let z = 3; z > -23; z -= 2) for (const s of [-1, 1])
+        box(s * rand(2.4, 2.7), 1.6, z, 1, 3.4, 2.05, z % 4 ? '#43343f' : '#3a2e3a');
+      for (let z = -9.5; z > -13; z -= 1.1) box(0, 2.6, z, 1.2, 0.15, 0.25, '#8a7a68');
+      for (const [x, z] of [[-1, -2], [1.1, -5], [-0.6, -7], [0.9, -16]]) {
+        box(x, 0.45, z, 0.6, 0.9, 0.6, '#6b5a63');
+        deco('cone', -x, 2.8, z, 0.6, 0.9, 0.6, '#57475a');
+        deco('glow', x * 1.7, 0.3, z - 1, 0.12, 0.6, 0.12, '#7ae0ff');
+      }
+      box(0, 2.6, -17.5, 4, 1.4, 1, '#3a2e3a'); // low duck-under
+      portal(0, 3.7, Math.PI, 'forest', 'end');
+      portal(0, -22.3, 0, 'lab', 'start');
+    }
+  },
+  lab: {
+    sky: '#1a2326', far: 30, light: 1.8,
+    start: { x: 0, z: 4.5, yaw: 0 }, end: { x: 0, z: -9, yaw: Math.PI },
+    build() {
+      box(0, -0.5, -2.5, 14, 1, 19, '#5d6b6b');
+      for (const x of [-7, 7]) for (let z = 5; z > -11; z -= 3)
+        box(x, rand(0.8, 2), z, 0.5, rand(2, 4), 2.6, '#8d9a94'); // broken walls
+      for (const [x, z] of [[-3, 1], [3, -1], [-2.5, -5]]) {
+        box(x, 0.45, z, 2.2, 0.9, 0.9, '#b8c2bd');
+        box(x + 0.4, 1, z, 0.3, 0.2, 0.3, '#c9573f');
+      }
+      for (let z = 0; z > -7; z -= 0.8) box(0, 2.4, z, 1.6, 0.1, 0.1, '#d9a441'); // monkey bars
+      box(5, 1.8, -5, 2.5, 0.2, 7, '#6f7f86'); // catwalk
+      for (let i = 0; i < 4; i++) box(5, 0.2 + i * 0.22, 0.6 - i * 0.6, 2, 0.4 + i * 0.44, 0.6, '#6f7f86');
+      box(-4.5, 0.4, -7.5, 1, 0.8, 2.4, '#53605c'); // toppled cabinet
+      for (let i = 0; i < 4; i++) {
+        deco('tank', -5.8, 1.1, 2 - i * 2.4, 0.9, 1.8, 0.9, i === 2 ? '#2b4a3a' : '#4dffa0');
+        box(-5.8, 0.1, 2 - i * 2.4, 1.1, 0.2, 1.1, '#39464a');
+      }
+      portal(0, 6, Math.PI, 'cave', 'end');
+      portal(0, -10.8, 0, 'forest', 'start');
+    }
+  }
+};
+
+const hemi = scene.children.find(o => o.isHemisphereLight);
+function loadZone(name) {
+  if (zone) {
+    scene.remove(zone);
+    zone.traverse(o => { if (o.isInstancedMesh) o.dispose(); });
+  }
+  const def = ZONES[zoneName = name];
+  colliders.length = 0;
+  lists = { solid: [], glow: [], cone: [], tank: [], portals: [] };
+  seed = 1;
+  def.build();
+  zone = new THREE.Group();
+  const o = new THREE.Object3D(), col = new THREE.Color();
+  for (const [kind, [geo, mat]] of Object.entries(kinds)) {
+    if (!lists[kind].length) continue;
+    const mesh = new THREE.InstancedMesh(geo, mat, lists[kind].length);
+    lists[kind].forEach(([x, y, z, w, h, d, c], i) => {
+      o.position.set(x, y, z);
+      o.scale.set(w, h, d);
+      o.updateMatrix();
+      mesh.setMatrixAt(i, o.matrix);
+      mesh.setColorAt(i, col.set(c).multiplyScalar(0.9 + (i % 3) * 0.1)); // depth cue
+    });
+    mesh.computeBoundingSphere();
+    zone.add(mesh);
+  }
+  for (const p of lists.portals) {
+    const m = new THREE.Mesh(planeGeo, portalMats[p.to]);
+    m.position.set(p.x, 1.2, p.z);
+    zone.add(m);
+  }
+  zone.userData.portals = lists.portals;
+  scene.add(zone);
+  scene.background.set(def.sky);
+  scene.fog.color.set(def.sky);
+  scene.fog.far = def.far;
+  hemi.intensity = def.light;
+  targets.forEach(t => {
+    t.m.visible = name === 'course';
+    t.timer = 0;
+    t.m.position.copy(t.home);
+    t.m.rotation.set(0, 0, 0);
+  });
+  pool.forEach(d => { d.life = 0; });
+}
+
+// Black shell around the eyes hides the swap
+const fade = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshBasicMaterial({
+  color: 0x000000, side: THREE.BackSide, transparent: true, opacity: 0,
+  depthTest: false, depthWrite: false, fog: false }));
+fade.renderOrder = 999;
+fade.visible = false;
+camera.add(fade);
+
+function headOffset() {
+  return new THREE.Vector3(camera.position.x, 0, camera.position.z).applyQuaternion(rig.quaternion);
+}
+function travel(p) {
+  const at = ZONES[p.to][p.at], turn = at.yaw - p.travel;
+  loadZone(p.to);
+  rig.rotateY(turn);
+  velocity.applyAxisAngle(UP, turn);
+  rig.position.set(at.x, 0, at.z).sub(headOffset());
+  release();
+  arms.forEach(a => { // carried or dropped, a detached arm comes with you
+    if (!a.owner) return;
+    a.ends.forEach((e, i) => {
+      e.p.set(at.x + i * ARM_LEN, 1, at.z - Math.cos(at.yaw) * 0.6);
+      e.prev.copy(e.p);
+    });
+  });
+  fade.material.opacity = 1;
+  cooldown = 1;
+}
+function updatePortals(dt) {
+  cooldown -= dt;
+  fade.material.opacity = Math.max(0, fade.material.opacity - dt * 2.5);
+  fade.visible = fade.material.opacity > 0;
+  const pulse = 0.35 + 0.15 * Math.sin(performance.now() / 300);
+  for (const m of Object.values(portalMats)) m.opacity = pulse;
+  if (cooldown > 0) return;
+  const h = headOffset().add(rig.position);
+  const p = zone.userData.portals.find(p => Math.abs(h.x - p.x) < 0.7 && Math.abs(h.z - p.z) < 0.35);
+  if (p && rig.position.y < 1.5) travel(p);
+}
+
+// ---------- Hands ----------
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(HAND_R, 20, 14),
+    new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+  scene.add(mesh); // world space, so it can stop at surfaces
+  const hand = { grip, mesh, pos: new THREE.Vector3(), target: new THREE.Vector3(),
+    anchor: new THREE.Vector3(), normal: new THREE.Vector3(),
+    touching: false, live: false, source: null };
+  grip.addEventListener('connected', e => {
+    hand.source = e.data;
+    mesh.material.color.set(e.data.handedness === 'left' ? '#35c4ff' : '#ff5f9e');
+  });
+  grip.addEventListener('disconnected', () => { hand.source = null; });
+  rig.add(grip);
+  return hand;
+});
+
+// ---------- Collision ----------
+const tmp = new THREE.Vector3(), dir = new THREE.Vector3(), closest = new THREE.Vector3();
+const expanded = new THREE.Box3(), ray = new THREE.Ray();
+const AXES = ['x', 'y', 'z'];
+
+// Sweep a hand sphere from a to b. Writes contact point and normal.
+function sweep(a, b, point, normal) {
+  dir.subVectors(b, a);
+  const len = dir.length();
+  if (len > 1e-6) dir.divideScalar(len); else dir.set(0, -1, 0);
+  let best = Infinity;
+  for (const c of colliders) {
+    expanded.copy(c).expandByScalar(HAND_R);
+    const inside = expanded.containsPoint(a);
+    let dist = 0;
+    if (!inside) {
+      ray.set(a, dir);
+      if (!ray.intersectBox(expanded, tmp)) continue;
+      dist = a.distanceTo(tmp);
+      if (dist > len + 0.001) continue;
+    }
+    if (dist >= best) continue;
+    best = dist;
+    const p = inside ? a : tmp;
+    // Nearest face of the expanded box
+    let min = Infinity, axis = 'y', sign = 1, face = 0;
+    for (const k of AXES) {
+      for (const s of [-1, 1]) {
+        const f = s < 0 ? expanded.min[k] : expanded.max[k];
+        const gap = Math.abs(p[k] - f);
+        if (gap < min) { min = gap; axis = k; sign = s; face = f; }
+      }
+    }
+    point.copy(p);
+    point[axis] = face;
+    normal.set(0, 0, 0)[axis] = sign;
+  }
+  return best < Infinity;
+}
+
+// Push the body capsule (vertical segment + radius) out of all boxes.
+function collideBody(head) {
+  let grounded = false;
+  for (const c of colliders) {
+    const bottom = rig.position.y + BODY_R;
+    const top = Math.max(bottom, rig.position.y + head.y);
+    const x = rig.position.x + head.x, z = rig.position.z + head.z;
+    const y = THREE.MathUtils.clamp(c.min.y, bottom, top);
+    tmp.set(x, y, z);
+    c.clampPoint(tmp, closest);
+    dir.subVectors(tmp, closest);
+    const d = dir.length();
+    if (d >= BODY_R) continue;
+    if (d > 1e-5) dir.divideScalar(d); else dir.set(0, 1, 0);
+    const depth = d > 1e-5 ? BODY_R - d : c.max.y - y + BODY_R;
+    rig.position.addScaledVector(dir, depth);
+    const into = velocity.dot(dir);
+    if (into < 0) velocity.addScaledVector(dir, -into);
+    if (dir.y > 0.7) grounded = true;
+  }
+  return grounded;
+}
+
+// ---------- Player ----------
+const velocity = new THREE.Vector3();
+const history = [];
+const head = new THREE.Vector3(), move = new THREE.Vector3();
+const before = new THREE.Vector3(), free = new THREE.Vector3(), pull = new THREE.Vector3();
+let wasTouching = false, turnReady = true;
+
+function release() {
+  for (const h of hands) { h.touching = false; h.live = false; }
+  history.length = 0;
+  wasTouching = false;
+}
+function respawn() {
+  // Put the headset over the start point, wherever the player stands in the room
+  const at = ZONES[zoneName].start;
+  rig.position.set(at.x, 0, at.z).sub(headOffset());
+  velocity.set(0, 0, 0);
+  release();
+  restoreArms();
+}
+
+function input() {
+  for (const h of hands) {
+    const pad = h.source?.gamepad;
+    if (!pad) continue;
+    if (pad.buttons[4]?.pressed) respawn();
+    if (h.source.handedness !== 'right') continue;
+    const x = pad.axes[2] ?? 0;
+    if (Math.abs(x) > 0.7 && turnReady) {
+      const pivot = () => tmp.set(camera.position.x, 0, camera.position.z)
+        .applyQuaternion(rig.quaternion).clone();
+      const a = pivot();
+      rig.rotateY(-Math.sign(x) * Math.PI / 6);
+      rig.position.add(a.sub(pivot()));
+      release();
+      turnReady = false;
+    } else if (Math.abs(x) < 0.3) turnReady = true;
+  }
+}
+
+function step(dt) {
+  head.copy(camera.position).applyQuaternion(rig.quaternion);
+  velocity.y -= GRAVITY * dt;
+  move.copy(velocity).multiplyScalar(dt);
+  pull.set(0, 0, 0);
+  let contacts = 0;
+
+  for (const h of hands) {
+    if (h.detached || !h.source || !h.grip.visible) { h.touching = h.live = false; continue; }
+    // Hand offset from the rig, with arm extension measured from the head
+    h.target.copy(h.grip.position).applyQuaternion(rig.quaternion)
+      .sub(head).multiplyScalar(ARM_SCALE).add(head);
+    free.copy(rig.position).add(move).add(h.target);
+    if (!h.live) { h.pos.copy(rig.position).add(h.target); h.live = true; }
+
+    if (h.touching) {
+      const away = tmp.subVectors(free, h.anchor).dot(h.normal);
+      if (away > RELEASE || free.distanceTo(h.anchor) > BREAK) h.touching = false;
+    } else if (sweep(h.pos, free, h.anchor, h.normal)) {
+      h.touching = true;
+      const pad = h.source.gamepad;
+      h.source.gamepad?.hapticActuators?.[0]?.pulse?.(0.4, 30);
+    }
+    if (h.touching) {
+      // Body displacement that keeps this hand planted: opposite to hand motion
+      pull.add(tmp.copy(h.anchor).sub(rig.position).sub(h.target));
+      contacts++;
+    }
+  }
+
+  if (contacts) move.copy(pull.divideScalar(contacts));
+  move.clampLength(0, MAX_SPEED * dt * 1.5);
+
+  before.copy(rig.position);
+  const steps = Math.max(1, Math.ceil(move.length() / 0.1));
+  let grounded = false;
+  for (let i = 0; i < steps; i++) {
+    rig.position.addScaledVector(move, 1 / steps);
+    grounded = collideBody(head) || grounded;
+  }
+
+  if (contacts) {
+    // Impulse: replace body velocity with the reaction to the hand push
+    velocity.subVectors(rig.position, before).divideScalar(dt).clampLength(0, MAX_SPEED);
+    history.push(velocity.clone());
+    if (history.length > 6) history.shift();
+  } else {
+    if (wasTouching && history.length) {
+      const avg = history.reduce((s, v) => s.add(v), new THREE.Vector3())
+        .divideScalar(history.length);
+      if (avg.length() > 1) velocity.copy(avg).multiplyScalar(FLING).clampLength(0, MAX_SPEED);
+    }
+    history.length = 0;
+    if (grounded) {
+      const drag = Math.exp(-8 * dt);
+      velocity.x *= drag;
+      velocity.z *= drag;
+    }
+  }
+  wasTouching = contacts > 0;
+
+  // Place the visible hands, stopping them at surfaces
+  for (const h of hands) {
+    h.mesh.visible = h.live;
+    if (!h.live) continue;
+    free.copy(rig.position).add(h.target);
+    if (h.touching) h.pos.copy(h.anchor);
+    else if (sweep(h.pos, free, tmp.clone(), closest)) {
+      // Slide along the surface when lifting or brushing past it
+      const point = new THREE.Vector3(), normal = new THREE.Vector3();
+      sweep(h.pos, free, point, normal);
+      const depth = dir.subVectors(free, point).dot(normal);
+      h.pos.copy(free);
+      if (depth < 0) h.pos.addScaledVector(normal, -depth);
+    } else h.pos.copy(free);
+    h.mesh.position.copy(h.pos);
+  }
+
+  if (rig.position.y < -1.4) respawn();
+}
+
+// ---------- Detachable arms ----------
+const ARM_LEN = 0.55, UP = new THREE.Vector3(0, 1, 0);
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const lambert = color => new THREE.MeshLambertMaterial({ color });
+const bone = lambert('#f4ead2'), red = lambert('#d4213d');
+
+function part(parent, geo, mat, y, x = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, 0);
+  parent.add(m);
+  return m;
+}
+function jointEnd(parent, y) { // red cap and knobbed bone
+  part(parent, new THREE.CylinderGeometry(0.062, 0.062, 0.02, 12), red, y);
+  part(parent, new THREE.CylinderGeometry(0.022, 0.022, 0.09, 8), bone, y + 0.05);
+  for (const x of [-0.022, 0.022]) part(parent, new THREE.SphereGeometry(0.03, 10, 8), bone, y + 0.1, x);
+}
+const arms = hands.map((h, i) => {
+  const skin = lambert(i ? '#ff5f9e' : '#35c4ff');
+  const mesh = new THREE.Group(); // local +Y runs from hand to shoulder
+  part(mesh, new THREE.SphereGeometry(HAND_R, 14, 10), skin, 0);
+  part(mesh, new THREE.CylinderGeometry(0.05, 0.04, 0.26, 10), skin, 0.15);
+  part(mesh, new THREE.SphereGeometry(0.058, 12, 8), bone, 0.28);
+  part(mesh, new THREE.CylinderGeometry(0.06, 0.05, 0.26, 10), skin, 0.42);
+  jointEnd(mesh, ARM_LEN);
+  const socket = new THREE.Group();
+  jointEnd(socket, 0);
+  mesh.visible = socket.visible = false;
+  scene.add(mesh, socket);
+  h.detached = false;
+  // ends[0] is the hand, ends[1] the shoulder (Verlet particles)
+  return { mesh, socket, owner: null, holder: null, armed: 0, prevDist: 9,
+    ends: [0, 1].map(() => ({ p: V(), prev: V() })) };
+});
+
+// Particles: red droplets that flatten into splats
+const DROPS = 240;
+const drops = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.022, 0),
+  new THREE.MeshBasicMaterial({ color: '#e0112f' }), DROPS);
+drops.frustumCulled = false;
+scene.add(drops);
+const dummy = new THREE.Object3D();
+const pool = Array.from({ length: DROPS }, () => ({ p: V(), v: V(), life: 0, stuck: false }));
+let nextDrop = 0;
+function splatter(at, n) {
+  for (let i = 0; i < n; i++) {
+    const d = pool[nextDrop++ % DROPS];
+    d.p.copy(at);
+    d.v.randomDirection().multiplyScalar(0.5 + Math.random() * 2.5);
+    d.v.y += 1;
+    d.life = 1 + Math.random() * 2;
+    d.stuck = false;
+  }
+}
+function updateDrops(dt) {
+  pool.forEach((d, i) => {
+    d.life -= dt;
+    if (d.life > 0 && !d.stuck) {
+      d.v.y -= GRAVITY * dt;
+      d.p.addScaledVector(d.v, dt);
+      const c = colliders.find(b => b.containsPoint(d.p));
+      if (c) { d.stuck = true; if (d.v.y < 0) d.p.y = c.max.y + 0.004; }
+    }
+    dummy.position.copy(d.p);
+    dummy.scale.setScalar(d.life > 0 ? Math.min(1, d.life * 2) : 0);
+    if (d.stuck) { dummy.scale.x *= 2.5; dummy.scale.z *= 2.5; dummy.scale.y *= 0.2; }
+    dummy.updateMatrix();
+    drops.setMatrixAt(i, dummy.matrix);
+  });
+  drops.instanceMatrix.needsUpdate = true;
+}
+
+// Practice targets
+const targets = [-1.5, 0, 1.5].map(x => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), lambert('#ffd23f'));
+  const home = V(x, 1.2, -3.5);
+  m.position.copy(home);
+  scene.add(m);
+  return { m, home, v: V(), timer: 0 };
+});
+
+function socketPos(i, out) { // rig-local shoulder position, follows head yaw only
+  const f = V(0, 0, -1).applyQuaternion(camera.quaternion);
+  return out.set(i ? 0.19 : -0.19, -0.22, 0.05)
+    .applyAxisAngle(UP, Math.atan2(-f.x, -f.z)).add(camera.position);
+}
+const toWorld = v => v.applyQuaternion(rig.quaternion).add(rig.position);
+const buzz = (h, s, ms) => h.source?.gamepad?.hapticActuators?.[0]?.pulse?.(s, ms);
+
+function restoreArms() {
+  arms.forEach((a, i) => {
+    hands[i].detached = a.mesh.visible = a.socket.visible = false;
+    a.owner = a.holder = null;
+    a.armed = 0;
+  });
+}
+
+function armsUpdate(dt) {
+  const sides = [null, null]; // index 0 left, 1 right
+  for (const h of hands) {
+    if (!h.source) continue;
+    const down = !!h.source.gamepad?.buttons[1]?.pressed;
+    h.pressed = down && !h.down;
+    h.let = !down && h.down;
+    h.down = down;
+    sides[h.source.handedness === 'left' ? 0 : 1] = h;
+  }
+
+  arms.forEach((a, i) => {
+    const h = sides[i], other = sides[1 - i];
+    const owner = a.owner;
+    if (!owner) {
+      if (!h || !other || !other.grip.visible || other.detached) return;
+      const sock = socketPos(i, V());
+      const dist = other.grip.position.distanceTo(sock);
+      const speed = (dist - a.prevDist) / dt;
+      a.prevDist = dist;
+      a.armed = dist < 0.3 ? 0.4 : a.armed - dt;
+      if (h.down && a.armed > 0 && dist > 0.35 && speed > 1.8 && speed < 12) {
+        h.detached = true;
+        a.owner = h;
+        a.holder = other;
+        const at = toWorld(sock);
+        const handAt = toWorld(other.grip.position.clone());
+        const dir = at.clone().sub(handAt).normalize();
+        a.ends[0].p.copy(handAt);
+        a.ends[1].p.copy(handAt).addScaledVector(dir, ARM_LEN);
+        a.ends.forEach(e => e.prev.copy(e.p));
+        a.mesh.visible = a.socket.visible = true;
+        splatter(at, 90);
+        buzz(h, 1, 120); buzz(other, 1, 120);
+      }
+      return;
+    }
+
+    const socket = toWorld(socketPos(i, V()));
+    a.socket.position.copy(socket);
+    a.socket.quaternion.setFromUnitVectors(UP,
+      V(i ? 1 : -1, 0, 0).applyQuaternion(camera.quaternion).applyQuaternion(rig.quaternion));
+    const [A, B] = a.ends;
+
+    // Reattach: arm near its socket + grip pressed on either controller
+    const near = new THREE.Line3(A.p, B.p).closestPointToPoint(socket, true, V()).distanceTo(socket) <= 0.3;
+    if (near && (owner.pressed || a.holder?.pressed)) {
+      owner.detached = a.mesh.visible = a.socket.visible = false;
+      a.owner = a.holder = null;
+      a.armed = 0;
+      splatter(socket, 20);
+      buzz(owner, 0.7, 80);
+      return;
+    }
+
+    if (!a.holder) { // pick up
+      for (const g of sides) {
+        if (g && g.live && g.pressed &&
+            new THREE.Line3(A.p, B.p).closestPointToPoint(g.pos, true, V()).distanceTo(g.pos) < 0.3) {
+          a.holder = g;
+          break;
+        }
+      }
+    } else if (a.holder.let) { // throw: keeps the swing speed of both ends
+      for (const e of a.ends) {
+        const v = e.p.clone().sub(e.prev).multiplyScalar(1.2).clampLength(0, 14 * dt);
+        e.prev.copy(e.p).sub(v);
+      }
+      a.holder = null;
+    }
+
+    const g = a.holder;
+    if (g) {
+      const at = g.live ? g.pos : toWorld(g.grip.position.clone());
+      const dir = V(0, 0, -1).applyQuaternion(g.grip.quaternion).applyQuaternion(rig.quaternion);
+      A.prev.copy(A.p); B.prev.copy(B.p);
+      A.p.copy(at);
+      B.p.copy(at).addScaledVector(dir, ARM_LEN);
+    } else {
+      for (const e of a.ends) {
+        const v = e.p.clone().sub(e.prev);
+        e.prev.copy(e.p);
+        e.p.add(v);
+        e.p.y -= GRAVITY * dt * dt;
+        for (const c of colliders) {
+          const q = c.clampPoint(e.p, V()), n = e.p.clone().sub(q), d = n.length();
+          if (d >= HAND_R) continue;
+          if (d > 1e-5) n.divideScalar(d); else n.copy(UP);
+          e.p.addScaledVector(n, d > 1e-5 ? HAND_R - d : c.max.y - e.p.y + HAND_R);
+          const vn = v.dot(n);
+          if (vn < 0) { // bounce and friction
+            v.addScaledVector(n, -vn).multiplyScalar(0.85).addScaledVector(n, -vn * 0.3);
+            e.prev.copy(e.p).sub(v);
+          }
+        }
+      }
+      const fix = B.p.clone().sub(A.p);
+      fix.multiplyScalar((fix.length() - ARM_LEN) / (2 * fix.length() || 1));
+      A.p.add(fix); B.p.sub(fix);
+      if (Math.min(A.p.y, B.p.y) < -1.3) { // lava: return it in front of the player
+        const back = toWorld(V(0, 0, -0.5).applyQuaternion(camera.quaternion).add(camera.position));
+        A.p.copy(back); B.p.copy(back).x += ARM_LEN;
+        a.ends.forEach(e => e.prev.copy(e.p));
+      }
+    }
+    a.mesh.position.copy(A.p);
+    a.mesh.quaternion.setFromUnitVectors(UP, B.p.clone().sub(A.p).normalize());
+
+    // Melee and thrown hits
+    const line = new THREE.Line3(A.p, B.p);
+    const v = B.p.clone().sub(B.prev).divideScalar(dt);
+    for (const t of targets) {
+      if (!t.m.visible || t.timer > 0 || v.length() < 2) continue;
+      if (line.closestPointToPoint(t.m.position, true, V()).distanceTo(t.m.position) > 0.22) continue;
+      t.v.copy(v).clampLength(0, 10);
+      t.timer = 3;
+      splatter(t.m.position, 30);
+      if (g) buzz(g, 1, 60);
+    }
+  });
+
+  for (const t of targets) {
+    if (t.timer <= 0) continue;
+    t.timer -= dt;
+    t.v.y -= GRAVITY * dt;
+    t.m.position.addScaledVector(t.v, dt);
+    t.m.rotation.x += 6 * dt;
+    if (t.timer <= 0) { t.m.position.copy(t.home); t.m.rotation.set(0, 0, 0); }
+  }
+  updateDrops(dt);
+}
+
+loadZone('course');
+renderer.xr.setFoveation(1);
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 1 / 45);
+  if (renderer.xr.isPresenting) {
+    renderer.xr.updateCamera(camera);
+    input();
+    step(dt);
+    updatePortals(dt);
+    armsUpdate(dt);
+  }
+  renderer.render(scene, camera);
+});
+renderer.xr.addEventListener('sessionend', () => {
+  release();
+  restoreArms();
+  loadZone('course');
+  velocity.set(0, 0, 0);
+  rig.position.set(0, 0, 0);
+  rig.quaternion.identity();
+  camera.position.set(0, 1.6, 0);
+  camera.quaternion.identity();
+});
+addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
